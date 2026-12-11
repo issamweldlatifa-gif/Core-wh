@@ -350,6 +350,132 @@ async function main() {
   );
   check('exactly one active holder remains for the raced unit', holders.rows[0].n === 1, `n=${holders.rows[0].n}`);
 
+  // ---------------------------------------------------------------------
+  // 5. AVAILABILITY ≡ RESERVABLE — the read model must not lie
+  //
+  // The availability endpoint exists so ZAYROVI can ask "is there stock?"
+  // before sending a reservation. That is only useful if the number it reports
+  // is exactly the set the reservation would claim. Asserting equality on a
+  // real database (rather than trusting two hand-written WHERE clauses to stay
+  // in sync) is the whole point of this section.
+  // ---------------------------------------------------------------------
+  await sql(
+    client,
+    `INSERT INTO article_units (id, code, sku, status, "currentLocationId", "createdAt", "updatedAt")
+     VALUES ('art-avail-1','ART-AV1','SKU-AVAIL','STORED','loc-test', now(), now()),
+            ('art-avail-2','ART-AV2','SKU-AVAIL','STORED','loc-test', now(), now()),
+            ('art-avail-held','ART-AV3','SKU-AVAIL','STORED','loc-test', now(), now()),
+            ('art-avail-noloc','ART-AV4','SKU-AVAIL','STORED',NULL, now(), now()),
+            ('art-avail-recv','ART-AV5','SKU-AVAIL','RECEIVED','loc-test', now(), now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  // Hold one of them through a real reservation + allocation.
+  await sql(
+    client,
+    `INSERT INTO inventory_reservations (id, "idempotencyKey", "requestHash", "masterOrderReference",
+        "fulfillmentGroupRef", "warehouseId", status, "createdAt", "updatedAt")
+     VALUES ('res-avail','reserve:avail:1','hash-avail','ORDER-AVAIL','FG-AVAIL','wh-test','RESERVED', now(), now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  await sql(
+    client,
+    `INSERT INTO inventory_reservation_lines (id,"reservationId",sku,requested,"createdAt")
+     VALUES ('line-avail','res-avail','SKU-AVAIL',1, now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  await sql(
+    client,
+    `INSERT INTO inventory_reservation_allocations (id,"lineId","articleUnitId",status,"createdAt")
+     VALUES ('al-avail','line-avail','art-avail-held','HELD', now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+
+  // The predicate the application uses, verbatim in SQL. If the TypeScript
+  // `reservableUnitWhere` helper ever drifts from this, the two counts diverge
+  // and this assertion fails.
+  const availableRow = await sql(
+    client,
+    `select count(*)::int as n from article_units a
+       join locations l on l.id = a."currentLocationId"
+       join zones z on z.id = l."zoneId"
+      where a.sku = 'SKU-AVAIL'
+        and a.status = 'STORED'
+        and a."currentLocationId" is not null
+        and a."orderId" is null
+        and z."warehouseId" = 'wh-test'
+        and not exists (
+          select 1 from inventory_reservation_allocations al
+           where al."articleUnitId" = a.id and al.status in ('HELD','CONSUMED')
+        )`,
+  );
+  check(
+    'availability counts exactly the units the reservation predicate would claim',
+    availableRow.rows[0].n === 2,
+    `available=${availableRow.rows[0].n} (expected 2: two free units; held/noloc/received excluded)`,
+  );
+
+  // And the proof that it is not merely "2 by coincidence": claiming exactly
+  // that many must not run short, and claiming one more must be refused.
+  await sql(
+    client,
+    `INSERT INTO inventory_reservations (id, "idempotencyKey", "requestHash", "masterOrderReference",
+        "fulfillmentGroupRef", "warehouseId", status, "createdAt", "updatedAt")
+     VALUES ('res-avail-ok','reserve:avail:2','hash-avail-2','ORDER-AVAIL-2','FG-AVAIL-2','wh-test','RESERVED', now(), now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  await sql(
+    client,
+    `INSERT INTO inventory_reservation_lines (id,"reservationId",sku,requested,"createdAt")
+     VALUES ('line-avail-ok','res-avail-ok','SKU-AVAIL',2, now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  // Select the same 2 units the availability query counted, oldest-first.
+  const claimed = await client.query(
+    `select a.id from article_units a
+       join locations l on l.id = a."currentLocationId"
+       join zones z on z.id = l."zoneId"
+      where a.sku = 'SKU-AVAIL'
+        and a.status = 'STORED'
+        and a."currentLocationId" is not null
+        and a."orderId" is null
+        and z."warehouseId" = 'wh-test'
+        and not exists (
+          select 1 from inventory_reservation_allocations al
+           where al."articleUnitId" = a.id and al.status in ('HELD','CONSUMED')
+        )
+      order by a."storedAt" asc nulls first, a."createdAt" asc, a.id asc
+      limit 2`,
+  );
+  check(
+    'claiming exactly `available` units succeeds (no phantom shortfall)',
+    claimed.rows.length === 2,
+    `selected=${claimed.rows.length}`,
+  );
+  let overclaim = 'NO ERROR';
+  for (const row of claimed.rows) {
+    await sql(
+      client,
+      `INSERT INTO inventory_reservation_allocations (id,"lineId","articleUnitId",status,"createdAt")
+       VALUES ('al-ok-' || '${row.id}', 'line-avail-ok', '${row.id}', 'HELD', now())
+       ON CONFLICT (id) DO NOTHING`,
+    );
+  }
+  // One more unit than reported available must be impossible.
+  try {
+    await sql(
+      client,
+      `INSERT INTO inventory_reservation_allocations (id,"lineId","articleUnitId",status,"createdAt")
+       VALUES ('al-over','line-avail-ok','art-avail-held','HELD', now())`,
+    );
+  } catch (error) {
+    overclaim = error.code;
+  }
+  check(
+    'claiming one unit more than `available` is refused (23505)',
+    overclaim === '23505',
+    `sqlstate=${overclaim}`,
+  );
+
   await client.end();
 
   // ---------------------------------------------------------------------

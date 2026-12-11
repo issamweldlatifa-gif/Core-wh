@@ -238,6 +238,202 @@ async function seedWarehouses(prisma) {
 }
 
 /**
+ * An admin who can actually pass `@RequireApplication('ADMIN_WEB')` +
+ * `@RequirePermissions(...)`. The availability endpoint is admin-only by design
+ * (ZAYROVI never calls it), so proving it over HTTP needs a real JWT rather than
+ * an integration key. Idempotent; password is a throwaway for the scratch DB.
+ */
+const PROOF_ADMIN = { employeeCode: 'PROOFADMIN', password: 'ProofPass123!' };
+
+async function seedAdmin(prisma, bcrypt) {
+  const role = await prisma.role.upsert({
+    where: { name: 'SUPER_ADMIN' },
+    update: {},
+    create: {
+      name: 'SUPER_ADMIN',
+      description: 'Proof super admin',
+      isSystem: true,
+      applicationClass: 'ADMIN',
+    },
+  });
+  for (const key of ['inventory.view', 'inventory.manage', 'expected_arrivals.view']) {
+    const [resource, action] = key.split('.');
+    const permission = await prisma.permission.upsert({
+      where: { key },
+      update: { resource, action },
+      create: { key, resource, action, description: key },
+    });
+    await prisma.rolePermission.upsert({
+      where: { roleId_permissionId: { roleId: role.id, permissionId: permission.id } },
+      update: {},
+      create: { roleId: role.id, permissionId: permission.id },
+    });
+  }
+  const passwordHash = await bcrypt.hash(PROOF_ADMIN.password, 10);
+  const user = await prisma.user.upsert({
+    where: { employeeCode: PROOF_ADMIN.employeeCode },
+    update: { passwordHash, status: 'ACTIVE' },
+    create: {
+      employeeCode: PROOF_ADMIN.employeeCode,
+      name: 'Proof Admin',
+      passwordHash,
+      credentialMode: 'PASSWORD',
+      status: 'ACTIVE',
+    },
+  });
+  await prisma.userRole.upsert({
+    where: { userId_roleId: { userId: user.id, roleId: role.id } },
+    update: {},
+    create: { userId: user.id, roleId: role.id },
+  });
+  return PROOF_ADMIN.employeeCode;
+}
+
+/** Log in and return a bearer token for the admin seeded above. */
+async function adminToken() {
+  const res = await fetch(`${API_URL}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      identifier: PROOF_ADMIN.employeeCode,
+      secret: PROOF_ADMIN.password,
+      mode: 'password',
+    }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body?.accessToken) {
+    throw new Error(`admin login failed: HTTP ${res.status} ${JSON.stringify(body).slice(0, 200)}`);
+  }
+  return body.accessToken;
+}
+
+/**
+ * Fabricate a small, known stock picture in `WHS-TN` for the availability proof.
+ *
+ * Layout (all SKU `SKU-PROOF-AVAIL` unless noted):
+ *   3x STORED on a real location  -> claimable
+ *   1x STORED on the same location, held by a live reservation -> not claimable
+ *   1x STORED with NO location    -> not in the warehouse ledger
+ *   1x RECEIVED (not put away)    -> not claimable
+ * So: available = 3, storedUnits = 4, heldByReservation = 1.
+ *
+ * The location chain is created idempotently through raw SQL because `locations`
+ * carries a NOT NULL warehouse/zone/aisle/rack/level chain that Prisma's nested
+ * create does not model as one call.
+ */
+async function seedAvailabilityFixture(prisma) {
+  const SKU = 'SKU-PROOF-AVAIL';
+  const warehouse = await prisma.warehouse.findUnique({ where: { code: 'WHS-TN' } });
+
+  const chain = await prisma.$queryRawUnsafe(
+    `SELECT l.id FROM locations l JOIN zones z ON z.id = l."zoneId"
+      WHERE z."warehouseId" = $1 AND z.code = 'Z-PROOF' LIMIT 1`,
+    warehouse.id,
+  );
+  let locationId = chain[0]?.id;
+  if (!locationId) {
+    // Walk the chain top-down, reusing any level a previous partial run already
+    // created, so this fixture is safe to re-run after an interrupted attempt.
+    const findOrCreateRow = async (selectSql, selectArgs, insertSql, insertArgs, newId) => {
+      const found = await prisma.$queryRawUnsafe(selectSql, ...selectArgs);
+      if (found[0]?.id) return found[0].id;
+      await prisma.$executeRawUnsafe(insertSql, newId, ...insertArgs);
+      return newId;
+    };
+
+    const zoneId = await findOrCreateRow(
+      `SELECT id FROM zones WHERE "warehouseId" = $1 AND code = 'Z-PROOF'`,
+      [warehouse.id],
+      `INSERT INTO zones (id,"warehouseId",code,name,status,"createdAt","updatedAt")
+       VALUES ($1,$2,$3,$4,$5,now(),now())`,
+      [warehouse.id, 'Z-PROOF', 'Proof Zone', 'ACTIVE'],
+      crypto.randomUUID(),
+    );
+    const aisleId = await findOrCreateRow(
+      `SELECT id FROM aisles WHERE "zoneId" = $1 AND code = 'A-PROOF'`,
+      [zoneId],
+      `INSERT INTO aisles (id,"zoneId",code,name,status,"createdAt","updatedAt")
+       VALUES ($1,$2,$3,$4,$5,now(),now())`,
+      [zoneId, 'A-PROOF', 'Proof Aisle', 'ACTIVE'],
+      crypto.randomUUID(),
+    );
+    const rackId = await findOrCreateRow(
+      `SELECT id FROM racks WHERE "aisleId" = $1 AND code = 'R-PROOF'`,
+      [aisleId],
+      `INSERT INTO racks (id,"aisleId",code,name,status,"createdAt","updatedAt")
+       VALUES ($1,$2,$3,$4,$5,now(),now())`,
+      [aisleId, 'R-PROOF', 'Proof Rack', 'ACTIVE'],
+      crypto.randomUUID(),
+    );
+    const levelId = await findOrCreateRow(
+      `SELECT id FROM levels WHERE "rackId" = $1 AND code = 'L-PROOF'`,
+      [rackId],
+      `INSERT INTO levels (id,"rackId",code,"levelNumber",status,"createdAt","updatedAt")
+       VALUES ($1,$2,$3,$4,$5,now(),now())`,
+      [rackId, 'L-PROOF', 1, 'ACTIVE'],
+      crypto.randomUUID(),
+    );
+    locationId = await findOrCreateRow(
+      `SELECT id FROM locations WHERE "zoneId" = $1 AND "locationCode" = 'LOC-PROOF'`,
+      [zoneId],
+      `INSERT INTO locations (id,"warehouseId","zoneId","aisleId","rackId","levelId",
+         "locationCode","barcodeValue","locationType","createdAt","updatedAt")
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),now())`,
+      [warehouse.id, zoneId, aisleId, rackId, levelId, 'LOC-PROOF', 'LOC-PROOF', 'STORAGE'],
+      crypto.randomUUID(),
+    );
+  }
+
+  const makeUnit = async (code, status, locId) =>
+    prisma.$executeRawUnsafe(
+      `INSERT INTO article_units (id,code,sku,status,"currentLocationId","storedAt","createdAt","updatedAt")
+       VALUES ($1,$2,$3,$4,$5,now(),now(),now())`,
+      crypto.randomUUID(), code, SKU, status, locId,
+    );
+
+  // Idempotent: a previous run already left this fixture behind.
+  const existing = await prisma.$queryRawUnsafe(
+    `SELECT count(*)::int AS n FROM article_units WHERE sku = $1`, SKU);
+  if (existing[0].n === 0) {
+    const run = uniqueSuffix();
+    await makeUnit(`ART-P-${run}-1`, 'STORED', locationId);
+    await makeUnit(`ART-P-${run}-2`, 'STORED', locationId);
+    await makeUnit(`ART-P-${run}-3`, 'STORED', locationId);
+    const heldUnitId = crypto.randomUUID();
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO article_units (id,code,sku,status,"currentLocationId","storedAt","createdAt","updatedAt")
+       VALUES ($1,$2,$3,'STORED',$4,now(),now(),now())`,
+      heldUnitId, `ART-P-${run}-HELD`, SKU, locationId);
+    await makeUnit(`ART-P-${run}-NOLOC`, 'STORED', null);
+    await makeUnit(`ART-P-${run}-RECV`, 'RECEIVED', locationId);
+
+    const reservationId = crypto.randomUUID();
+    const lineId = crypto.randomUUID();
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO inventory_reservations (id,"idempotencyKey","requestHash","masterOrderReference",
+         "fulfillmentGroupRef","warehouseId",status,"createdAt","updatedAt")
+       VALUES ($1,$2,$3,$4,$5,$6,'RESERVED',now(),now())`,
+      reservationId, `proof:avail:${run}`, `hash-${run}`, 'ORD-PROOF', 'FG-PROOF', warehouse.id);
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO inventory_reservation_lines (id,"reservationId",sku,requested,"createdAt")
+       VALUES ($1,$2,$3,1,now())`,
+      lineId, reservationId, SKU);
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO inventory_reservation_allocations (id,"lineId","articleUnitId",status,"createdAt")
+       VALUES ($1,$2,$3,'HELD',now())`,
+      crypto.randomUUID(), lineId, heldUnitId);
+  }
+
+  return {
+    warehouseCode: 'WHS-TN',
+    sku: SKU,
+    skus: [SKU, 'SKU-PROOF-NONE'],
+    expectedAvailable: 3,
+    expectedStored: 4,
+  };
+}
+
+/**
  * Row counts read through the same generated Prisma client the API uses, so the
  * assertions describe what the API persisted — not what a side channel wrote.
  */
@@ -249,6 +445,8 @@ function makeReader() {
   const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
   return {
     seed: () => seedWarehouses(prisma),
+    seedAdmin: () => seedAdmin(prisma, requireFromBackend('bcrypt')),
+    seedAvailabilityFixture: () => seedAvailabilityFixture(prisma),
     prisma,
     async counts(purchaseCardId) {
       const card = await prisma.inboundPurchaseCard.findUnique({
@@ -287,6 +485,7 @@ async function main() {
   let seeded;
   try {
     seeded = await bootReader.seed();
+    await bootReader.seedAdmin();
   } catch (err) {
     console.error(
       `Could not seed warehouses — is the schema migrated? (${err.message})`,
@@ -465,6 +664,59 @@ async function main() {
       );
       const counts = await reader.counts(card.purchaseCardId);
       check('projection still present and unique', counts.card !== null && counts.arrivals === 1, 'projection missing');
+    }
+
+    section('8. Availability read model (WP08) — must agree with the reservation predicate');
+    {
+      // Stock is fabricated directly because the real path into ArticleUnit is
+      // the receiving workflow, which is a different WP; what is under test here
+      // is the read model's arithmetic and its agreement with the write path.
+      const fixture = await reader.seedAvailabilityFixture();
+      const token = await adminToken();
+      const authHeaders = { authorization: `Bearer ${token}` };
+
+      const res = await fetch(
+        `${API_URL}/api/v1/inventory-reservations/availability?warehouseCode=${fixture.warehouseCode}&skus=${fixture.skus.join(',')}`,
+        { headers: authHeaders },
+      );
+      const body = await res.json().catch(() => null);
+      check('HTTP 200 for an authenticated admin', res.status === 200, `got ${res.status} ${JSON.stringify(body)?.slice(0, 200)}`);
+
+      const line = body?.lines?.find((l) => l.sku === fixture.sku);
+      check('reports the SKU even when it has no stock', body?.lines?.some((l) => l.sku === 'SKU-PROOF-NONE'), 'missing zero-row');
+      check(
+        `available equals the ${fixture.expectedAvailable} claimable units`,
+        line?.available === fixture.expectedAvailable,
+        `available=${line?.available} expected=${fixture.expectedAvailable}`,
+      );
+      check(
+        'breakdown explains the gap (stored / held / assigned)',
+        line?.storedUnits === fixture.expectedStored &&
+          line?.heldByReservation === 1 &&
+          line?.assignedToOrder === 0,
+        `stored=${line?.storedUnits} held=${line?.heldByReservation} assigned=${line?.assignedToOrder}`,
+      );
+      check('asOf stamp is present (a snapshot, not a promise)', typeof body?.asOf === 'string');
+
+      // The endpoint must refuse an unknown warehouse rather than report zeroes.
+      const missing = await fetch(
+        `${API_URL}/api/v1/inventory-reservations/availability?warehouseCode=WHS-ABSENT&skus=SKU-A`,
+        { headers: authHeaders },
+      );
+      const missingBody = await missing.json().catch(() => null);
+      check(
+        'unknown warehouse is 404 WAREHOUSE_NOT_FOUND, never a zero table',
+        missing.status === 404 && missingBody?.code === 'WAREHOUSE_NOT_FOUND',
+        `got ${missing.status} ${missingBody?.code}`,
+      );
+
+      // And it must not be reachable with an integration key: this is an
+      // operator read model, not part of the ZAYROVI contract.
+      const withKey = await fetch(
+        `${API_URL}/api/v1/inventory-reservations/availability?warehouseCode=${fixture.warehouseCode}&skus=${fixture.sku}`,
+        { headers: { 'x-api-key': API_KEY } },
+      );
+      check('integration key is refused (admin-only read model)', withKey.status === 401 || withKey.status === 403, `got ${withKey.status}`);
     }
   } finally {
     await reader.close().catch(() => {});

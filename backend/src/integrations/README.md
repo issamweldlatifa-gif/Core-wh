@@ -48,8 +48,8 @@ DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres?schema=publi
 ```
 
 `--boot` starts the compiled API itself, waits for `/api/v1/system/health` to report
-`database: up`, seeds `WHS-FR`/`WHS-TN`, then runs 27 assertions over real HTTP and real
-database reads. The script refuses databases that do not look disposable.
+`database: up`, seeds `WHS-FR`/`WHS-TN`, then runs 34 assertions over real HTTP and real
+database reads (including the availability read model under a real admin JWT). The script refuses databases that do not look disposable.
 
 ### Auth and environment
 
@@ -62,6 +62,12 @@ database reads. The script refuses databases that do not look disposable.
 - Accepting a card means only that the logistics projection and its Expected Arrival /
   parcel rows are stored. It never marks goods as physically received and never creates
   inventory or a reservation.
+- `GET /api/v1/inventory-reservations/availability?warehouseCode=..&skus=a,b` is the
+  operator read model for stock (WP08). It is **not** part of the ZAYROVI contract and
+  refuses an integration key: it requires an admin JWT with `inventory.view`. It reports
+  `available`, `storedUnits`, `heldByReservation`, `assignedToOrder` and an `asOf` stamp,
+  and its `available` count uses the exact predicate the reservation endpoint uses, so
+  the two can never disagree.
 
 ## What WHS sends back (still open, WP07)
 

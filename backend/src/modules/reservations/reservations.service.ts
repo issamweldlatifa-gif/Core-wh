@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CreateReservationDto } from './reservations.dto';
+import { RESERVABLE_UNIT_ORDER, reservableUnitWhere } from './reservation-eligibility';
 
 @Injectable()
 export class ReservationsService implements OnModuleInit, OnModuleDestroy {
@@ -107,12 +108,10 @@ export class ReservationsService implements OnModuleInit, OnModuleDestroy {
 
         for (const line of created.lines) {
           const articles = await tx.articleUnit.findMany({
-            where: {
-              sku: line.sku, status: 'STORED', currentLocationId: { not: null }, orderId: null,
-              reservationAllocations: { none: { status: { in: ['HELD', 'CONSUMED'] } } },
-              currentLocation: { zone: { warehouseId: warehouse.id } },
-            },
-            orderBy: [{ storedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+            // Same predicate the availability endpoint reports on — deliberately
+            // shared, so "available" can never disagree with "reservable".
+            where: reservableUnitWhere(warehouse.id, line.sku),
+            orderBy: RESERVABLE_UNIT_ORDER,
             take: line.requested,
             select: { id: true },
           });
