@@ -1,9 +1,12 @@
-# External Integration Boundary — Phase 0
+# External Integration Boundary
 
-This directory is the **contract boundary** for future external integrations.
+This directory is the contract boundary for system-to-system interfaces. Third-party carrier, notification, payment, and OCR adapters remain out of scope here.
 
-**Phase 0 rule:** no live external system. We ship interfaces/contracts only.
-No real credentials, no real data, no network calls to third parties.
+## Implemented ZAYROVI intake (development scope)
+
+`POST /integrations/purchase-cards` accepts a signed-integration-authenticated Purchase Card projection. Its DTO is in `crm/dto/purchase-card.dto.ts`; the receiver persists an idempotent WHS projection and returns a business ACK. It is not a physical receiving event and does not create inventory or mark goods received. Commercial order/payment/pricing remain in ZAYROVI. Payload excludes price and customer PII; the customer identifier is an opaque CRM reference. Destination warehouse must already exist and be active.
+
+An identical Purchase Card ID and canonical payload returns `REPLAY`; a changed payload under the same ID returns a conflict. This is local development implementation only; it does not imply a deployed integration or production readiness.
 
 ## Planned structure (future phases)
 

@@ -4,6 +4,7 @@ import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from './prisma/prisma.module';
 import { EventsModule } from './events/events.module';
 import { IntegrationsModule } from './integrations/integrations.module';
+import { PurchaseCardIntegrationModule } from './integrations/crm/purchase-card-integration.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
 import { RolesModule } from './modules/roles/roles.module';
@@ -51,6 +52,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
     PrismaModule,
     EventsModule,
     IntegrationsModule,
+    PurchaseCardIntegrationModule,
     AuthModule,
     UsersModule,
     RolesModule,
