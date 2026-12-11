@@ -54,9 +54,9 @@ export class PurchaseCardEventDto {
   @IsString() @MinLength(1) @MaxLength(40)
   destinationWarehouseCode!: string;
 
-  @ApiProperty({ enum: ['Z_LENS', 'Z_AYWEBS', 'Z_SOURCING', 'MANUAL_SUPPLIER_LINK'] })
-  @IsString() @IsIn(['Z_LENS', 'Z_AYWEBS', 'Z_SOURCING', 'MANUAL_SUPPLIER_LINK'])
-  sourceLane!: 'Z_LENS' | 'Z_AYWEBS' | 'Z_SOURCING' | 'MANUAL_SUPPLIER_LINK';
+  @ApiProperty({ enum: ['Z_LENS', 'Z_AYWEBS', 'Z_SOURCING', 'MANUAL_SUPPLIER_LINK', 'UNRESOLVED'] })
+  @IsString() @IsIn(['Z_LENS', 'Z_AYWEBS', 'Z_SOURCING', 'MANUAL_SUPPLIER_LINK', 'UNRESOLVED'])
+  sourceLane!: 'Z_LENS' | 'Z_AYWEBS' | 'Z_SOURCING' | 'MANUAL_SUPPLIER_LINK' | 'UNRESOLVED';
 
   @ApiPropertyOptional()
   @IsOptional() @IsString() @MaxLength(200)
