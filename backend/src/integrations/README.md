@@ -8,6 +8,49 @@ This directory is the contract boundary for system-to-system interfaces. Third-p
 
 An identical Purchase Card ID and canonical payload returns `REPLAY`; a changed payload under the same ID returns a conflict. This is local development implementation only; it does not imply a deployed integration or production readiness.
 
+### Error envelope
+
+Every failure — from a guard, a validation pipe, or the receiver itself — comes back in one
+shape, and it always carries a **stable machine-readable `code`**:
+
+```json
+{
+  "statusCode": 409,
+  "code": "PURCHASE_CARD_CONTENT_CONFLICT",
+  "message": "This Purchase Card ID was already received with different content.",
+  "error": "This Purchase Card ID was already received with different content.",
+  "path": "/api/v1/integrations/purchase-cards",
+  "timestamp": "2026-12-11T23:23:13.591Z"
+}
+```
+
+Codes a sender must branch on (do not parse `message`):
+
+| HTTP | `code` | Meaning for the sender |
+|---|---|---|
+| 400 | `UNSUPPORTED_CONTRACT_VERSION` | Header/body contract version unsupported or mismatched |
+| 400 | `INTEGRATION_CORRELATION_MISMATCH` | `x-event-id` / `x-correlation-id` disagree with the payload |
+| 400 | `IDEMPOTENCY_KEY_MISMATCH` | `Idempotency-Key` is not `card_<purchaseCardId>` |
+| 404 | `DESTINATION_WAREHOUSE_NOT_FOUND` | Destination warehouse missing or inactive — fix the payload, do not retry |
+| 409 | `PURCHASE_CARD_CONTENT_CONFLICT` | Same card id, different content — **stop and escalate**, never retry blindly |
+| 401 | `UNAUTHORIZED` | Missing/incorrect `x-api-key` |
+| 500 | `INTERNAL_ERROR` | Retry with backoff; alert WHS if persistent |
+
+A successful response is not an unqualified "accepted": read `businessAck` (`ACCEPTED`) and
+`outcome` (`CREATED` vs `REPLAY`). HTTP 2xx alone never means the goods arrived.
+
+### Reproducing the end-to-end proof locally
+
+```bash
+cd backend && npx nest build && cd ..
+DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres?schema=public \
+  node tools/http-proof-purchase-cards.mjs --boot
+```
+
+`--boot` starts the compiled API itself, waits for `/api/v1/system/health` to report
+`database: up`, seeds `WHS-FR`/`WHS-TN`, then runs 27 assertions over real HTTP and real
+database reads. The script refuses databases that do not look disposable.
+
 ### Auth and environment
 
 - `x-api-key` (or Bearer) is checked by `IntegrationApiGuard`. The static key is

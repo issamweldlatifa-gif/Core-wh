@@ -13,14 +13,28 @@ Updated: 2026-12-11. WHS-owned scope only. Work-package names and acceptance gat
 - Both remote branches now exist: `origin/arena/continuation-20261211-whs` and
   `origin/arena/display-live-r3` resolve to `55be66e`. The earlier note that no remote
   branch existed is superseded — the push succeeded in a later session.
-- No migration was applied to any PostgreSQL database. No production settings changed.
+- **Migrations HAVE now been applied — to a disposable local database only.** All 47 repo
+  migrations were applied by `tools/db-proof-reservations.mjs` to a scratch
+  PostgreSQL-compatible server (PGlite 0.6.3 / PostgreSQL 19.0 over the pg wire protocol,
+  running at `127.0.0.1:5432`). No production database exists, is reachable, or was touched.
+  No production settings were changed. A migration file in the worktree is still not proof
+  of *deployment*.
 
 ## Evidence boundaries
 
 - Unit/spec tests, Prisma schema validation/generation and Nest build are local evidence.
-- No PostgreSQL server/database is available in this workspace, and Docker/Podman are unavailable. Therefore no actual HTTP receiver → PostgreSQL transaction → independent read-after-write was executed.
+- **DB + live-HTTP evidence is now available locally** (see below), executed against a
+  disposable database. It is real PostgreSQL-semantics evidence — actual `CREATE INDEX`,
+  `CHECK`, `ON DELETE RESTRICT` and `SERIALIZABLE` behaviour — but it is *not* proof that
+  the same migrations have been deployed anywhere, and it does not cover Render, TLS,
+  multi-instance behaviour, or load.
 - No Render service/origin or secrets are known from the workspace. No Render test was run.
-- A migration file in the worktree is not proof of application; never claim it was deployed.
+- The sandbox cannot reach Prisma's binary CDN, so `libquery_engine-*.so.node` is a 0-byte
+  stub. The API therefore runs Prisma's **real Rust query engine compiled to WebAssembly**
+  (`query_engine_bg.wasm`) through `@prisma/adapter-pg`, opted in by
+  `PRISMA_WASM_ENGINE=1` (see `backend/src/prisma/prisma.service.ts`). Normal deployments
+  use the native library and need no flag; this is a sandbox harness, not a deployment
+  recommendation.
 
 ## WHS-owned work packages
 
@@ -30,12 +44,12 @@ Updated: 2026-12-11. WHS-owned scope only. Work-package names and acceptance gat
 | WP01 | Implement WHS side of the versioned inbound contract: strict DTO, auth guard, header/body identity, stable ACK/errors and idempotent content handling. | Purchase Card v1 DTO/controller/receiver exists locally. Add executable cross-repo fixture parity and real HTTP auth/negative/ACK tests; CRM remains owner of the cross-system boundary. |
 | WP02 | Receive fulfillment-group references without creating a second master Commerce Order. | WHS Purchase Card stores `masterOrderReference`/opaque customer reference; reservation schema stores `fulfillmentGroupRef`. Prove lineage in end-to-end projection and guard group isolation. |
 | WP03 | No payment/deposit ownership. | WHS must not create, adjust or roll back a ZAYROVI payment/deposit. Accept only eligible dispatched Purchase Cards; ACK only warehouse projection state. |
-| WP04 | Persist inbound Purchase Card → Expected Arrival + parcel/shipment/carton projections, without marking physical receipt or creating inventory. | Local implementation is included in `72eb4ad`: `schema.prisma`, DTO, controller, receiver service/specs and additive migrations. ACK includes projection and Expected Arrival identifiers. Prisma validate/generate/build and the Purchase Card specs passed locally; combined current targeted suite passed 152/152. Still needs disposable PostgreSQL migration review, authenticated live HTTP, DB read-after-write and authorized-read test. |
-| WP05 | WHS receiver idempotency and conflict semantics; report stable CREATED/REPLAY ACK and deterministic changed-content conflict. | Service/controller tests exist; no live HTTP or timeout-after-commit test against PostgreSQL. Add receiver resilience and replay proof in isolated integration environment. |
+| WP04 | Persist inbound Purchase Card → Expected Arrival + parcel/shipment/carton projections, without marking physical receipt or creating inventory. | Local implementation is included in `72eb4ad`: `schema.prisma`, DTO, controller, receiver service/specs and additive migrations. ACK includes projection and Expected Arrival identifiers. Prisma validate/generate/build and the Purchase Card specs passed locally; combined current targeted suite passed 152/152. **Now proven (2026-12-11) against disposable PostgreSQL:** all 47 migrations apply; an authenticated live HTTP send creates exactly one card + one Expected Arrival (`customerArrivalCardId = PURCHASE_CARD:<id>`) + one shipment per parcel + one line, verified by independent read-after-write. Remaining: carton-level projections, CRM-facing read model under a real admin JWT. |
+| WP05 | WHS receiver idempotency and conflict semantics; report stable CREATED/REPLAY ACK and deterministic changed-content conflict. | **Proven live (2026-12-11):** identical replay returns `outcome: REPLAY` with row counts unchanged; changed content under the same card id returns `409 PURCHASE_CARD_CONTENT_CONFLICT` with nothing mutated; unknown warehouse returns `404` and persists nothing; header/body and idempotency-key mismatches return `400` with stable codes. Remaining: timeout-after-commit and concurrent double-delivery. |
 | WP06 | Receiving, carton/parcel identity, barcode scans, discrepancies/photos and authorization. | Existing WHS implementation has extensive tests. Targeted run passed 152 tests across reservations, receiving, assignments, fulfillment and Purchase Card suites. Remaining: actual DB-backed partial/damage/short/overage and photo authorization, then durable CRM milestone delivery/read-after-write. |
 | WP07 | Emit sanitized warehouse milestones to the CRM intermediary; WHS does not own customer timelines or customer notifications. | Receiving internal event behavior exists, but a durable outbound WHS→CRM event outbox/HTTP delivery path is not qualified. Define and version event envelope with ZAYROVI before implementation; add dedupe, retry and delivery audit. |
 | WP08 | Own physical ledger and authoritative availability. ArticleUnits are per-piece physical records created during receiving/operational flows. | Current ArticleUnit model is present. Reservation queries only STORED units in locations in the selected warehouse. A separately qualified availability API/reconciliation/read freshness contract is still missing. |
-| WP09 | Physical reservation/release/expiry against ArticleUnits; prevent oversell and preserve audit. | Initial Reservation module/schema/migration and pick-consumption guard are committed in `72eb4ad`. Tests cover create/replay, changed-content conflict, insufficient physical stock rollback, expiry and release. **Added in this session:** release-versus-pick race (a CONSUMED allocation is never freed by `release`, the audit records `consumedUnitsRetained`), expiry-vs-pick (an expired sweep never releases a consumed unit), and `FULFILLED_RESERVATION_CANNOT_RELEASE`. Still open: DB-backed concurrency/serializable retry, fulfil/partial completion against real PostgreSQL, migration SQL review. Do not expose as ZAYROVI integration until an API contract is agreed. |
+| WP09 | Physical reservation/release/expiry against ArticleUnits; prevent oversell and preserve audit. | Initial Reservation module/schema/migration and pick-consumption guard are committed in `72eb4ad`. Tests cover create/replay, changed-content conflict, insufficient physical stock rollback, expiry and release. **Added in this session:** release-versus-pick race (a CONSUMED allocation is never freed by `release`, the audit records `consumedUnitsRetained`), expiry-vs-pick (an expired sweep never releases a consumed unit), and `FULFILLED_RESERVATION_CANNOT_RELEASE`. **Now proven against real PostgreSQL semantics (11/11 invariants):** the partial unique index makes double-HELD impossible (`23505`), a RELEASED allocation frees the unit, RESTRICT prevents deleting an allocated unit or a warehouse holding reservations (`23001`), cascade scope is confined to the reservation's own lines, `CHECK (requested > 0)` holds, and a SERIALIZABLE competitor is refused so exactly one active holder remains. Still open: fulfil/partial completion against real PostgreSQL, serializable *retry* under load. Do not expose as ZAYROVI integration until an API contract is agreed. |
 | WP10 | Pick/pack/outbound shipment/tracking owned by WHS, driven by authorized stock group references. | Existing fulfillment flows are present. The guard blocks using a held ArticleUnit without its matching reservation and consumes its allocation inside the pick transaction. **Added in this session:** `reservation-pick.spec.ts` (13 tests) covers allocation consumption (FULFILLED vs PARTIALLY_FULFILLED), refusal for an unrelated order/group, refusal when the supplied reservation does not hold the unit, expiry races, the mid-transaction hold loss, and the released-then-reusable path. **Fixed a real defect:** the pick used to fall back to the pre-flight allocation snapshot (`transactionalAllocation ?? activeAllocation`), so a hold released between the two reads still consumed a stale reservation. The in-transaction read is now authoritative. Still open: reservation-aware flow against real PostgreSQL, pick-short, pack/shipment/tracking, order/group isolation at DB level. |
 | WP11 | WHS-owned France→Tunisia transfer aggregate, physical dispatch/transit/arrival/receipt and exactly-once inventory handoff. | No dedicated transfer aggregate found in the inspected schema/source. Implement additive WHS model/API and tests after documenting the WHS transfer states and inventory ownership handoff; do not create a second inventory authority. |
 | WP12 | Execute independent physical Stock and inbound Procurement projections so Hybrid remains one external master order with linked groups. | Purchase Card projection and Reservation group reference are groundwork only. Need stock/procurement/hybrid tests and independent partial completion without duplicate master order. |
@@ -66,15 +80,73 @@ Current session (2026-12-11, on `arena/85f5747c-core-wh`):
 - Mutation checks on both new guards: reverting `orderSortingAssign` to the stale-snapshot
   fallback fails exactly one test; widening `release` to free CONSUMED allocations fails two.
   No guard is untested.
+- `npx jest`: **36 suites / 383 tests passed** after adding
+  `all-exceptions.filter.spec.ts` (6 tests) — see the error-envelope defect below.
 
-Still NOT proven anywhere in this document: PostgreSQL migration execution, serializable
-retry under real concurrency, live HTTP, or Render readiness.
+### Real-database evidence (disposable PostgreSQL 19.0 via PGlite)
+
+`tools/db-proof-reservations.mjs` — run against `127.0.0.1:5432`:
+
+```
+47/47 migrations applied
+11/11 DB invariants hold
+```
+
+What those 11 assertions actually prove, in database terms:
+
+| # | Assertion | Mechanism |
+|---|---|---|
+| 1 | All reservation/location tables exist after migrating | 47 real migration files applied in order |
+| 2 | Fixture warehouse→zone→aisle→rack→level→location→ArticleUnit inserts | FK chain is satisfiable |
+| 3 | A second `HELD` allocation on the same ArticleUnit is rejected (**oversell impossible**) | partial unique index `WHERE status IN ('HELD','CONSUMED')` → `23505` |
+| 4 | A `RELEASED` allocation frees the unit for a new `HELD` | the same partial index stops applying |
+| 5 | Deleting an allocated ArticleUnit is refused | `ON DELETE RESTRICT` → `23001` |
+| 6 | Deleting a warehouse that has reservations is refused | `ON DELETE RESTRICT` → `23001` |
+| 7 | Deleting a reservation cascades only to its own lines | `ON DELETE CASCADE` scope |
+| 8 | `requested = 0` is rejected | `CHECK (requested > 0)` |
+| 9 | A `SERIALIZABLE` writer commits its hold | real isolation level accepted |
+| 10 | The competing writer is refused | `23505` (a `40001` serialization failure is equally acceptable) |
+| 11 | Exactly one active holder remains for the raced unit | `COUNT(*) = 1` |
+
+The script refuses to run against anything that does not look local/disposable
+(`exit 3`), so it cannot be mis-pointed at a deployed database.
+
+`tools/http-proof-purchase-cards.mjs` — boots the real compiled Nest app and drives it over
+HTTP: **27/27 assertions passed**, repeatably (three consecutive runs, each with fresh card
+identities). It seeds `WHS-FR`/`WHS-TN` itself, so it works after the DB proof resets the
+schema. Coverage:
+
+| # | Assertion | Result |
+|---|---|---|
+| 1 | Missing `x-api-key` → 401 | PASS |
+| 2 | Wrong `x-api-key` → 401 | PASS |
+| 3 | `Idempotency-Key` ≠ `card_<purchaseCardId>` → 400 `IDEMPOTENCY_KEY_MISMATCH` | PASS |
+| 4 | `x-event-id` ≠ body `eventId` → 400 `INTEGRATION_CORRELATION_MISMATCH` | PASS |
+| 5 | `x-correlation-id` ≠ body `correlationId` → 400 `INTEGRATION_CORRELATION_MISMATCH` | PASS |
+| 6 | First send → HTTP 201, `businessAck: ACCEPTED`, `outcome: CREATED` | PASS |
+| 7 | Exactly 1 `inbound_purchase_cards` row, 1 `expected_arrivals` row, 1 `warehouse_shipments` row, 1 line row | PASS |
+| 8 | **Identical replay** → HTTP 201, `outcome: REPLAY`, and still exactly 1/1/1/1 rows | PASS |
+| 9 | **Changed content, same card id** → HTTP 409 `PURCHASE_CARD_CONTENT_CONFLICT`, row counts unchanged | PASS |
+| 10 | Unknown destination warehouse → HTTP 404 `DESTINATION_WAREHOUSE_NOT_FOUND`, no card row created | PASS |
+| 11 | The integration key does **not** open the admin read model (`401/403`) | PASS |
+
+**A defect this proof found and fixed.** `AllExceptionsFilter` rebuilt every error response as
+`{statusCode, message, error, path, timestamp}` and silently discarded the handler's `code`.
+So `409 PURCHASE_CARD_CONTENT_CONFLICT` and `404 DESTINATION_WAREHOUSE_NOT_FOUND` reached the
+sender as English prose with no machine-readable discriminator — a real contract break for a
+sender that must decide whether to retry, escalate, or fix the payload. The envelope now
+carries a stable `code` (domain code when thrown, status-derived fallback otherwise), locked
+down by 6 new tests.
+
+Still NOT proven: Render/real-deployment behaviour, multi-instance concurrency, load,
+outbound WHS→CRM event delivery, France→Tunisia transfer, and the full WP14 matrix.
 
 ## WHS execution order
 
 1. ~~Finish WP09 + WP10 Reservation vertical slice: tests for allocation consumption by the matching order/group, release and expiry races, and proof an unrelated order cannot use held units. Inspect SQL migration and generated Prisma diff; never run production migration.~~
    **DONE (unit level, 2026-12-11).** `reservation-pick.spec.ts` (13 tests) + `reservations.service.spec.ts` (8 tests) prove allocation consumption by the matching group, rejection for any unrelated order/group, release-versus-pick, expiry-versus-pick and the released-then-reusable path. Mutation checks confirm each guard is load-bearing. Two defects were fixed: stale-snapshot fallback in `orderSortingAssign`, and `release` now reports `consumedUnitsRetained`. Still NOT proven: real PostgreSQL concurrency, serializable retry under load, and applied migrations.
-2. Complete WP04/WP05 receiver qualification with a disposable PostgreSQL test DB and real Nest HTTP. Capture exact inbound card, Expected Arrival, shipment/carton IDs, replay result and changed-content conflict from DB/read API.
+2. ~~Complete WP04/WP05 receiver qualification with a disposable PostgreSQL test DB and real Nest HTTP. Capture exact inbound card, Expected Arrival, shipment/carton IDs, replay result and changed-content conflict from DB/read API.~~
+   **DONE (2026-12-11).** `tools/http-proof-purchase-cards.mjs` boots the compiled API against disposable PostgreSQL and passes **27/27** assertions across auth, header contract, first delivery, identical replay, changed-content conflict, unknown warehouse and read-model isolation. It found and fixed a genuine contract defect: the global exception filter was dropping the `code` field, so senders could not distinguish `PURCHASE_CARD_CONTENT_CONFLICT` from any other 409. Remaining inside this step: carton-level projections and CRM-facing read model under a real admin JWT.
 3. Define WHS→CRM milestone contract (WP01/WP06/WP07) with stable event identity and sanitized fields; implement a durable WHS event outbox only after the contract is aligned.
 4. Complete availability contract (WP08), then stock pick/pack/ship integration (WP10) and Hybrid (WP12).
 5. Add WHS transfer aggregate and France→Tunisia lifecycle (WP11) with exactly-once inventory receipt.

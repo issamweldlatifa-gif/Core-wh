@@ -97,5 +97,8 @@
     "moduleNameMapper": {
       "^src/(.*)$": "<rootDir>/$1"
     }
+  },
+  "optionalDependencies": {
+    "@prisma/adapter-pg": "5.22.0"
   }
 }
