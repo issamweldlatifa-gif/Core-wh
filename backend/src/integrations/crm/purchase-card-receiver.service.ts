@@ -23,6 +23,12 @@ export class PurchaseCardReceiverService {
         variant: line.variant?.trim() || null, color: line.color?.trim() || null, size: line.size?.trim() || null,
         orderedQuantity: line.orderedQuantity,
       })).sort((a, b) => a.lineReference.localeCompare(b.lineReference)),
+      parcels: (dto.parcels ?? []).map((parcel) => ({
+        parcelCode: parcel.parcelCode.trim(), carrier: parcel.carrier?.trim() || null,
+        trackingNumber: parcel.trackingNumber?.trim() || null, trackingUrl: parcel.trackingUrl?.trim() || null,
+        status: parcel.status?.trim() || null, warehouseCode: parcel.warehouseCode?.trim().toUpperCase() || null,
+        shippedAt: parcel.shippedAt ? new Date(parcel.shippedAt).toISOString() : null,
+      })).sort((a, b) => a.parcelCode.localeCompare(b.parcelCode)),
     };
   }
 
@@ -58,6 +64,7 @@ export class PurchaseCardReceiverService {
             contentHash,
             idempotencyKey: actor.idempotencyKey || null,
             lines: { create: payload.lines },
+            parcels: { create: payload.parcels.map((parcel) => ({ ...parcel, shippedAt: parcel.shippedAt ? new Date(parcel.shippedAt) : null })) },
           },
           include: { lines: true },
         });

@@ -39,3 +39,19 @@ CREATE TABLE "inbound_purchase_card_lines" (
 CREATE UNIQUE INDEX "inbound_purchase_card_lines_inboundPurchaseCardId_lineRefer_key" ON "inbound_purchase_card_lines"("inboundPurchaseCardId", "lineReference");
 CREATE INDEX "inbound_purchase_card_lines_sku_idx" ON "inbound_purchase_card_lines"("sku");
 ALTER TABLE "inbound_purchase_card_lines" ADD CONSTRAINT "inbound_purchase_card_lines_inboundPurchaseCardId_fkey" FOREIGN KEY ("inboundPurchaseCardId") REFERENCES "inbound_purchase_cards"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+CREATE TABLE "inbound_purchase_card_parcels" (
+    "id" TEXT NOT NULL,
+    "inboundPurchaseCardId" TEXT NOT NULL,
+    "parcelCode" TEXT NOT NULL,
+    "carrier" TEXT,
+    "trackingNumber" TEXT,
+    "trackingUrl" TEXT,
+    "status" TEXT,
+    "warehouseCode" TEXT,
+    "shippedAt" TIMESTAMP(3),
+    CONSTRAINT "inbound_purchase_card_parcels_pkey" PRIMARY KEY ("id")
+);
+CREATE INDEX "inbound_purchase_card_parcels_trackingNumber_idx" ON "inbound_purchase_card_parcels"("trackingNumber");
+CREATE UNIQUE INDEX "inbound_purchase_card_parcels_inboundPurchaseCardId_parcelC_key" ON "inbound_purchase_card_parcels"("inboundPurchaseCardId", "parcelCode");
+ALTER TABLE "inbound_purchase_card_parcels" ADD CONSTRAINT "inbound_purchase_card_parcels_inboundPurchaseCardId_fkey" FOREIGN KEY ("inboundPurchaseCardId") REFERENCES "inbound_purchase_cards"("id") ON DELETE CASCADE ON UPDATE CASCADE;

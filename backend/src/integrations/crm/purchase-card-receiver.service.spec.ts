@@ -6,6 +6,7 @@ const payload: PurchaseCardEventDto = {
   purchaseCardId: 'PC-001', masterOrderReference: 'ORD-001', customerReference: 'CUST-OPAQUE-9',
   destinationWarehouseCode: 'FR-MAIN', sourceLane: 'Z_SOURCING', supplierName: 'Supplier', supplierUrl: 'https://supplier.example/item/1',
   lines: [{ lineReference: 'LINE-1', productName: 'Cotton shirt', sku: 'SHIRT-M', productReference: 'offer-1', variant: 'M', color: 'Blue', size: 'M', orderedQuantity: 2 }],
+  parcels: [{ parcelCode: 'PARCEL-001', carrier: 'DHL Express', trackingNumber: 'TRACK-001', status: 'IN_TRANSIT', warehouseCode: 'FR-MAIN', shippedAt: '2026-12-11T10:00:00.000Z' }],
 };
 
 describe('PurchaseCardReceiverService', () => {
@@ -17,14 +18,16 @@ describe('PurchaseCardReceiverService', () => {
   beforeEach(() => {
     const created: any[] = [];
     prisma = {
+      createdRows: [],
       warehouse: { findUnique: jest.fn().mockResolvedValue(warehouse) },
       inboundPurchaseCard: {
         findUnique: jest.fn(async ({ where }: any) => created.find((row) => row.purchaseCardId === where.purchaseCardId) ?? null),
       },
       $transaction: jest.fn(async (work: any) => work({
         inboundPurchaseCard: { create: jest.fn(async ({ data }: any) => {
-          const row = { id: `projection-${created.length + 1}`, ...data, lines: data.lines.create };
+          const row = { id: `projection-${created.length + 1}`, ...data, lines: data.lines.create, parcels: data.parcels.create };
           created.push(row);
+          prisma.createdRows.push(row);
           return row;
         }) },
       })),
@@ -41,6 +44,7 @@ describe('PurchaseCardReceiverService', () => {
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(audit.log).toHaveBeenCalledTimes(1);
     expect(audit.log.mock.calls[0][0]).toMatchObject({ action: 'PURCHASE_CARD_RECEIVED', entityType: 'inbound_purchase_card' });
+    expect(prisma.createdRows[0].parcels).toEqual([expect.objectContaining({ trackingNumber: 'TRACK-001', warehouseCode: 'FR-MAIN' })]);
   });
 
   it('rejects a changed payload for an already received Purchase Card ID', async () => {

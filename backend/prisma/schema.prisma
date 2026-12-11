@@ -1098,6 +1098,7 @@ model InboundPurchaseCard {
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
   lines                  InboundPurchaseCardLine[]
+  parcels                InboundPurchaseCardParcel[]
 
   @@index([masterOrderReference])
   @@index([customerReference])
@@ -1121,6 +1122,23 @@ model InboundPurchaseCardLine {
   @@unique([inboundPurchaseCardId, lineReference])
   @@index([sku])
   @@map("inbound_purchase_card_lines")
+}
+
+model InboundPurchaseCardParcel {
+  id                    String @id @default(uuid())
+  inboundPurchaseCardId String
+  inboundPurchaseCard   InboundPurchaseCard @relation(fields: [inboundPurchaseCardId], references: [id], onDelete: Cascade)
+  parcelCode            String
+  carrier               String?
+  trackingNumber        String?
+  trackingUrl           String?
+  status                String?
+  warehouseCode         String?
+  shippedAt             DateTime?
+
+  @@unique([inboundPurchaseCardId, parcelCode])
+  @@index([trackingNumber])
+  @@map("inbound_purchase_card_parcels")
 }
 
 model ExpectedArrival {

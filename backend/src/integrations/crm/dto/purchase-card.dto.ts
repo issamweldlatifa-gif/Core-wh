@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, MaxLength, Min, Max, MinLength, ValidateNested } from 'class-validator';
+import { ArrayMinSize, IsArray, IsDateString, IsIn, IsInt, IsOptional, IsString, MaxLength, Min, Max, MinLength, ValidateNested } from 'class-validator';
 
 export class PurchaseCardLineDto {
   @ApiProperty({ example: 'LINE-001' })
@@ -37,6 +37,36 @@ export class PurchaseCardLineDto {
 }
 
 /** WHS-side projection of a ZAYROVI Purchase Card; no prices or customer PII. */
+export class PurchaseCardParcelDto {
+  @ApiProperty({ example: 'PARCEL-001' })
+  @IsString() @MinLength(1) @MaxLength(160)
+  parcelCode!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional() @IsString() @MaxLength(160)
+  carrier?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional() @IsString() @MaxLength(200)
+  trackingNumber?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional() @IsString() @MaxLength(2048)
+  trackingUrl?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional() @IsString() @MaxLength(80)
+  status?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional() @IsString() @MaxLength(40)
+  warehouseCode?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional() @IsDateString()
+  shippedAt?: string | null;
+}
+
 export class PurchaseCardEventDto {
   @ApiProperty({ example: 'purchase_01J...' })
   @IsString() @MinLength(1) @MaxLength(160)
@@ -69,4 +99,8 @@ export class PurchaseCardEventDto {
   @ApiProperty({ type: [PurchaseCardLineDto] })
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => PurchaseCardLineDto)
   lines!: PurchaseCardLineDto[];
+
+  @ApiPropertyOptional({ type: [PurchaseCardParcelDto] })
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => PurchaseCardParcelDto)
+  parcels?: PurchaseCardParcelDto[];
 }
