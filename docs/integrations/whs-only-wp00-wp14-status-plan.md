@@ -8,7 +8,7 @@ Updated: 2026-12-11. WHS-owned scope only. Work-package names and acceptance gat
 - Exact active branch: `arena/continuation-20261211-whs`.
 - Preserved baseline: `bd336f9 feat(whs): expose authorized purchase card projections`.
 - Latest local commit: `72eb4ad feat(whs): add purchase projections and inventory reservations`.
-- The commit is on the WHS branch only. The exact remote branch `origin/arena/continuation-20261211-whs` was not found; no new remote branch was created or pushed.
+- The commits are on the WHS branch only. The exact remote branch `origin/arena/continuation-20261211-whs` was not found. An authorized push was attempted without force, but GitHub rejected it because this environment has no usable HTTPS credentials (`could not read Username`); no remote branch was created or updated.
 - No migration was applied to any PostgreSQL database. No production settings changed.
 - Current branch has no configured upstream tracking branch; do not assume a remote target.
 
