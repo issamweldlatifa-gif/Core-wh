@@ -54,6 +54,24 @@ describe('PurchaseCardReceiverService', () => {
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
+  it('provides an admin projection read model with lines and supplier parcel tracking only', async () => {
+    prisma.inboundPurchaseCard.findUnique.mockResolvedValue({
+      id: 'projection-1', purchaseCardId: 'PC-001', masterOrderReference: 'ORD-001', customerReference: 'CUST-OPAQUE-9',
+      destinationWarehouse: { code: 'FR-MAIN', name: 'France Main' }, sourceLane: 'Z_SOURCING',
+      supplierName: 'Supplier', supplierUrl: null, status: 'ACCEPTED', receivedAt: new Date('2026-12-11T10:00:00.000Z'),
+      contentHash: 'internal-hash', idempotencyKey: 'secret-key',
+      lines: [{ lineReference: 'LINE-1', productName: 'Cotton shirt', sku: 'SHIRT-M', productReference: null,
+        variant: 'M', color: 'Blue', size: 'M', orderedQuantity: 2 }],
+      parcels: [{ parcelCode: 'PARCEL-001', carrier: 'DHL Express', trackingNumber: 'TRACK-001', trackingUrl: null,
+        status: 'IN_TRANSIT', warehouseCode: 'FR-MAIN', shippedAt: new Date('2026-12-11T10:00:00.000Z') }],
+    });
+    const result = await service.detail('PC-001');
+    expect(result.lines[0]).toMatchObject({ sku: 'SHIRT-M', orderedQuantity: 2 });
+    expect(result.parcels[0]).toMatchObject({ trackingNumber: 'TRACK-001', carrier: 'DHL Express' });
+    expect(result).not.toHaveProperty('contentHash');
+    expect(result).not.toHaveProperty('idempotencyKey');
+  });
+
   it('refuses an inactive or unknown destination warehouse', async () => {
     prisma.warehouse.findUnique.mockResolvedValue({ ...warehouse, status: 'INACTIVE' });
     await expect(service.receive(payload, {})).rejects.toBeInstanceOf(NotFoundException);

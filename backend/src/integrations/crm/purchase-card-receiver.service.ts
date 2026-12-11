@@ -8,6 +8,48 @@ import { PurchaseCardEventDto } from './dto/purchase-card.dto';
 export class PurchaseCardReceiverService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
 
+  async list(filters: { search?: string; take?: number; skip?: number } = {}) {
+    const search = (filters.search ?? '').trim();
+    const where = search ? { OR: [
+      { purchaseCardId: { contains: search, mode: 'insensitive' as const } },
+      { masterOrderReference: { contains: search, mode: 'insensitive' as const } },
+      { customerReference: { contains: search, mode: 'insensitive' as const } },
+    ] } : {};
+    const take = Math.min(Math.max(1, Math.trunc(filters.take ?? 50)), 200);
+    const skip = Math.max(0, Math.trunc(filters.skip ?? 0));
+    const [data, total] = await Promise.all([
+      this.prisma.inboundPurchaseCard.findMany({ where, orderBy: { receivedAt: 'desc' }, take, skip,
+        include: { destinationWarehouse: { select: { code: true, name: true } }, _count: { select: { lines: true, parcels: true } } } }),
+      this.prisma.inboundPurchaseCard.count({ where }),
+    ]);
+    return { data: data.map((card: any) => ({
+      id: card.id, purchaseCardId: card.purchaseCardId, masterOrderReference: card.masterOrderReference,
+      customerReference: card.customerReference, destinationWarehouse: card.destinationWarehouse,
+      sourceLane: card.sourceLane, supplierName: card.supplierName, status: card.status,
+      lines: card._count.lines, parcels: card._count.parcels, receivedAt: card.receivedAt,
+    })), total, take, skip };
+  }
+
+  async detail(purchaseCardId: string) {
+    const card = await this.prisma.inboundPurchaseCard.findUnique({
+      where: { purchaseCardId }, include: { destinationWarehouse: { select: { code: true, name: true } },
+        lines: { orderBy: { lineReference: 'asc' } }, parcels: { orderBy: { parcelCode: 'asc' } } },
+    });
+    if (!card) throw new NotFoundException('Inbound Purchase Card not found.');
+    return {
+      id: card.id, purchaseCardId: card.purchaseCardId, masterOrderReference: card.masterOrderReference,
+      customerReference: card.customerReference, destinationWarehouse: card.destinationWarehouse,
+      sourceLane: card.sourceLane, supplierName: card.supplierName, supplierUrl: card.supplierUrl,
+      status: card.status, receivedAt: card.receivedAt,
+      lines: card.lines.map((line: any) => ({ lineReference: line.lineReference, productName: line.productName,
+        sku: line.sku, productReference: line.productReference, variant: line.variant, color: line.color,
+        size: line.size, orderedQuantity: line.orderedQuantity })),
+      parcels: card.parcels.map((parcel: any) => ({ parcelCode: parcel.parcelCode, carrier: parcel.carrier,
+        trackingNumber: parcel.trackingNumber, trackingUrl: parcel.trackingUrl, status: parcel.status,
+        warehouseCode: parcel.warehouseCode, shippedAt: parcel.shippedAt })),
+    };
+  }
+
   private canonical(dto: PurchaseCardEventDto) {
     return {
       purchaseCardId: dto.purchaseCardId.trim(),

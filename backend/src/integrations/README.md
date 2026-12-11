@@ -4,7 +4,7 @@ This directory is the contract boundary for system-to-system interfaces. Third-p
 
 ## Implemented ZAYROVI intake (development scope)
 
-`POST /integrations/purchase-cards` accepts a signed-integration-authenticated Purchase Card projection. Its DTO is in `crm/dto/purchase-card.dto.ts`; the receiver persists an idempotent WHS projection and returns a business ACK. It is not a physical receiving event and does not create inventory or mark goods received. Commercial order/payment/pricing remain in ZAYROVI. Payload excludes price and customer PII; the customer identifier is an opaque CRM reference. Destination warehouse must already exist and be active.
+`POST /integrations/purchase-cards` accepts an integration-authenticated Purchase Card projection. Its DTO is in `crm/dto/purchase-card.dto.ts`; the receiver persists card lines and supplier parcel tracking, then returns a business ACK. `GET /inbound-purchase-cards` and `GET /inbound-purchase-cards/:purchaseCardId` expose the received projection to authorized WHS Admin Web users. It is not a physical receiving event and does not create inventory or mark goods received. Commercial order/payment/pricing remain in ZAYROVI. Payload excludes price and customer PII; the customer identifier is an opaque CRM reference. Destination warehouse must already exist and be active.
 
 An identical Purchase Card ID and canonical payload returns `REPLAY`; a changed payload under the same ID returns a conflict. This is local development implementation only; it does not imply a deployed integration or production readiness.
 
