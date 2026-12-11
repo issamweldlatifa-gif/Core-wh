@@ -40,6 +40,10 @@ describe('ReservationsService', () => {
           const rows = state.allocations.filter((a: any) => a.status === where.status);
           rows.forEach((a: any) => Object.assign(a, data)); return { count: rows.length };
         }),
+        // Release now reads the CONSUMED count so a partial release keeps the
+        // already-picked units visible in the audit trail.
+        count: jest.fn(async ({ where }: any) =>
+          state.allocations.filter((a: any) => a.status === where.status).length),
       },
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
     };
@@ -109,5 +113,52 @@ describe('ReservationsService', () => {
     expect(second?.status).toBe('RELEASED');
     expect(state.allocations).toHaveLength(2);
     expect(state.allocations.every((a: any) => a.status === 'RELEASED')).toBe(true);
+  });
+
+  // ------------------------------------------------------------------
+  // RELEASE-VERSUS-PICK RACE (WHS execution order item 1)
+  //
+  // A unit already picked into a customer bin is CONSUMED. Releasing the
+  // reservation afterwards must keep that unit consumed — otherwise the
+  // released unit would become "available" again while the physical piece is
+  // already off the shelf and on its way to a customer.
+  // ------------------------------------------------------------------
+
+  it('keeps CONSUMED allocations consumed when the reservation is released', async () => {
+    const created = await service.create(request);
+    state.allocations[0].status = 'CONSUMED'; // picked into a customer bin
+
+    const released = await service.release(created.reservation.id, 'customer cancelled');
+
+    expect(released?.status).toBe('RELEASED');
+    expect(state.allocations[0].status).toBe('CONSUMED');
+    expect(state.allocations[1].status).toBe('RELEASED');
+    const audit = (prisma.__tx.auditLog.create as jest.Mock).mock.calls
+      .map((call: any[]) => call[0].data)
+      .find((row: any) => row.action === 'INVENTORY_RESERVATION_RELEASED');
+    expect(audit.metadata.consumedUnitsRetained).toBe(1);
+  });
+
+  it('refuses to release a FULFILLED reservation', async () => {
+    const created = await service.create(request);
+    state.allocations.forEach((a: any) => { a.status = 'CONSUMED'; });
+    state.reservations.get(created.reservation.id).status = 'FULFILLED';
+
+    await expect(service.release(created.reservation.id, 'too late')).rejects
+      .toMatchObject({ response: { code: 'FULFILLED_RESERVATION_CANNOT_RELEASE' } });
+    expect(state.reservations.get(created.reservation.id).status).toBe('FULFILLED');
+  });
+
+  it('expiry never releases an allocation that was already consumed by a pick', async () => {
+    const created = await service.create({ ...request, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    const stored = state.reservations.get(created.reservation.id);
+    stored.expiresAt = new Date(Date.now() - 1_000);
+    state.allocations[0].status = 'CONSUMED';
+
+    const result = await service.expireDue();
+
+    expect(result.expired).toBe(1);
+    expect(state.allocations[0].status).toBe('CONSUMED');
+    expect(state.allocations[1].status).toBe('RELEASED');
   });
 });

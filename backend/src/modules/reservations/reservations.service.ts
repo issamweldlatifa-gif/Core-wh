@@ -158,15 +158,24 @@ export class ReservationsService implements OnModuleInit, OnModuleDestroy {
         data: { status: 'RELEASED', releasedAt: stamp },
       });
       if (claimed.count !== 1) throw new ConflictException({ code: 'RESERVATION_STATE_CHANGED' });
+      // A unit already PICKED into a customer bin is CONSUMED, not HELD: a
+      // release must never free it back into availability. Only the still-held
+      // allocations are released here; consumed ones keep their allocation.
       await tx.inventoryReservationAllocation.updateMany({
         where: { line: { reservationId: id }, status: 'HELD' },
         data: { status: 'RELEASED', releasedAt: stamp },
       });
       const updated = await tx.inventoryReservation.findUnique({ where: { id } });
+      const consumedCount = await tx.inventoryReservationAllocation.count({
+        where: { line: { reservationId: id }, status: 'CONSUMED' },
+      });
       await this.audit.log({
         actorUserId: actorId ?? null, action: 'INVENTORY_RESERVATION_RELEASED',
         entityType: 'inventory_reservation', entityId: id,
-        metadata: { reason: reason?.trim().slice(0, 500) || null, masterOrderReference: current.masterOrderReference },
+        metadata: { reason: reason?.trim().slice(0, 500) || null, masterOrderReference: current.masterOrderReference,
+          // A partial release leaves already-picked units in the customer bin;
+          // surface the count so the audit trail explains why they stay.
+          ...(consumedCount > 0 ? { consumedUnitsRetained: consumedCount } : {}) },
       }, tx);
       return updated;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });

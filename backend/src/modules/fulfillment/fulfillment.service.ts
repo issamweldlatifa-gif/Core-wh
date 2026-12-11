@@ -853,11 +853,16 @@ export class FulfillmentService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      const transactionalAllocation = await tx.inventoryReservationAllocation.findFirst({
+      // The pre-flight `activeAllocation` is ADVISORY ONLY: it was read before
+      // this transaction started, so a release, an expiry sweep or a pick by a
+      // different fulfillment group may have landed in between. The
+      // in-transaction read is the authoritative one — never fall back to the
+      // stale snapshot, or a caller-supplied reservationId that no longer
+      // holds anything would silently pick an unreserved unit.
+      const allocationToConsume = await tx.inventoryReservationAllocation.findFirst({
         where: { articleUnitId: article.id, status: 'HELD' },
         include: { line: { include: { reservation: true } } },
       });
-      const allocationToConsume = transactionalAllocation ?? activeAllocation;
       if (allocationToConsume && (!input.reservationId || allocationToConsume.line.reservationId !== input.reservationId
         || allocationToConsume.line.reservation.masterOrderReference !== bin.order!.externalOrderReference)) {
         throw new ConflictException('Article became reserved for another fulfillment group; retry with its reservation.');
