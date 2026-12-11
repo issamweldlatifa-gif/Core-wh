@@ -4,6 +4,7 @@ import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from './prisma/prisma.module';
 import { EventsModule } from './events/events.module';
 import { IntegrationsModule } from './integrations/integrations.module';
+import { PurchaseCardIntegrationModule } from './integrations/crm/purchase-card-integration.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
 import { RolesModule } from './modules/roles/roles.module';
@@ -38,9 +39,10 @@ import { ApplicationGuard } from './common/guards/application.guard';
  * design ready for extracting any module into an independent service later.
  */
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { ReservationsModule } from './modules/reservations/reservations.module';
 
 @Module({
-  imports: [NotificationsModule, 
+  imports: [NotificationsModule, ReservationsModule,
     ConfigModule.forRoot({
       isGlobal: true,
       // SECURITY: never fall back to .env.example — it contains placeholder
@@ -51,6 +53,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
     PrismaModule,
     EventsModule,
     IntegrationsModule,
+    PurchaseCardIntegrationModule,
     AuthModule,
     UsersModule,
     RolesModule,

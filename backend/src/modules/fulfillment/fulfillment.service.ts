@@ -805,7 +805,7 @@ export class FulfillmentService {
    * matched order. Wrong bin / wrong customer -> operation refused.
    */
   async orderSortingAssign(
-    input: { articleCode: string; containerCode: string },
+    input: { articleCode: string; containerCode: string; reservationId?: string },
     actor: FulfillmentActor,
   ) {
     const article = await this.getArticle(normalizeScan(input.articleCode));
@@ -828,6 +828,22 @@ export class FulfillmentService {
     }
     if (!bin.order) throw new ConflictException(`Bin ${bin.code} has no order attached.`);
 
+    const activeAllocations = await this.prisma.inventoryReservationAllocation.findMany({
+      where: { articleUnitId: article.id, status: 'HELD' },
+      include: { line: { include: { reservation: true } } },
+    });
+    const activeAllocation = activeAllocations[0];
+    if (activeAllocation && (!input.reservationId || activeAllocation.line.reservationId !== input.reservationId
+      || activeAllocation.line.reservation.masterOrderReference !== bin.order.externalOrderReference)) {
+      throw new ConflictException('Article is reserved for another fulfillment group; use its matching reservation.');
+    }
+    if (input.reservationId && (!activeAllocation || activeAllocation.line.reservationId !== input.reservationId)) {
+      throw new ConflictException('Reservation does not hold this article.');
+    }
+    if (activeAllocation?.line.reservation.expiresAt && activeAllocation.line.reservation.expiresAt <= new Date()) {
+      throw new ConflictException('Reservation expired; release or recreate it before picking.');
+    }
+
     // The article must actually be needed by THIS bin's order.
     const match = await this.findOrderNeeding(article.sku, bin.order.id);
     if (!match) {
@@ -837,8 +853,20 @@ export class FulfillmentService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      await tx.articleUnit.update({
-        where: { id: article.id },
+      const transactionalAllocation = await tx.inventoryReservationAllocation.findFirst({
+        where: { articleUnitId: article.id, status: 'HELD' },
+        include: { line: { include: { reservation: true } } },
+      });
+      const allocationToConsume = transactionalAllocation ?? activeAllocation;
+      if (allocationToConsume && (!input.reservationId || allocationToConsume.line.reservationId !== input.reservationId
+        || allocationToConsume.line.reservation.masterOrderReference !== bin.order!.externalOrderReference)) {
+        throw new ConflictException('Article became reserved for another fulfillment group; retry with its reservation.');
+      }
+      if (input.reservationId && (!allocationToConsume || allocationToConsume.line.reservationId !== input.reservationId)) {
+        throw new ConflictException('Reservation no longer holds this article.');
+      }
+      const moved = await tx.articleUnit.updateMany({
+        where: { id: article.id, status: article.status, orderId: article.orderId },
         data: {
           status: 'IN_CUSTOMER_BIN',
           containerId: bin.id,
@@ -847,6 +875,26 @@ export class FulfillmentService {
           orderItemId: match.orderItem.id,
         },
       });
+      if (moved.count !== 1) throw new ConflictException('Article changed during reservation/pick; retry the scan.');
+      if (allocationToConsume) {
+        const consumed = await tx.inventoryReservationAllocation.updateMany({
+          where: { id: allocationToConsume.id, status: 'HELD' }, data: { status: 'CONSUMED' },
+        });
+        if (consumed.count !== 1) throw new ConflictException('Reservation allocation changed; retry the scan.');
+        const heldRemaining = await tx.inventoryReservationAllocation.count({
+          where: { line: { reservationId: allocationToConsume.line.reservationId }, status: 'HELD' },
+        });
+        await tx.inventoryReservation.update({
+          where: { id: allocationToConsume.line.reservationId },
+          data: { status: heldRemaining === 0 ? 'FULFILLED' : 'PARTIALLY_FULFILLED' },
+        });
+        await this.audit.log({
+          actorUserId: actor.id, action: 'INVENTORY_RESERVATION_CONSUMED',
+          entityType: 'inventory_reservation', entityId: allocationToConsume.line.reservationId,
+          ipAddress: actor.ip ?? null,
+          metadata: { articleUnitId: article.id, masterOrderReference: bin.order!.externalOrderReference },
+        }, tx);
+      }
       await this.audit.log(
         {
           actorUserId: actor.id,
@@ -929,7 +977,7 @@ export class FulfillmentService {
           locked: binCompletedNow,
         },
       };
-    }).then(async (result) => {
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).then(async (result) => {
       // Master Order §16: a completed customer container moves to the
       // packing step automatically — no admin re-creation.
       const completed = (result.flash as any).locked === true;

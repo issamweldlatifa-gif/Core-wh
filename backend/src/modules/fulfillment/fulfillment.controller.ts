@@ -127,7 +127,7 @@ export class FulfillmentController {
   @RequirePermissions('picking.execute')
   @ApiOperation({ summary: 'Confirm: article into the scanned customer bin (wrong bin rejected).' })
   orderSortingAssign(
-    @Body() body: { articleCode: string; containerCode: string },
+    @Body() body: { articleCode: string; containerCode: string; reservationId?: string },
     @Req() req: any,
   ) {
     return this.fulfillment.orderSortingAssign(body, this.actor(req));
