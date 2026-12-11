@@ -68,6 +68,26 @@ export class PurchaseCardParcelDto {
 }
 
 export class PurchaseCardEventDto {
+  @ApiProperty({ example: '1.0', description: 'Version of the ZAYROVI ↔ WHS Purchase Card contract.' })
+  @IsString() @IsIn(['1.0'])
+  contractVersion!: '1.0';
+
+  @ApiProperty({ example: 'purchase-card:pc_123:v1' })
+  @IsString() @MinLength(1) @MaxLength(200)
+  eventId!: string;
+
+  @ApiProperty({ example: 'order:ord_123' })
+  @IsString() @MinLength(1) @MaxLength(200)
+  correlationId!: string;
+
+  @ApiProperty({ example: 'ZAYROVI_CRM' })
+  @IsString() @IsIn(['ZAYROVI_CRM'])
+  sourceSystem!: 'ZAYROVI_CRM';
+
+  @ApiProperty({ example: '2026-12-11T12:00:00.000Z' })
+  @IsDateString()
+  occurredAt!: string;
+
   @ApiProperty({ example: 'purchase_01J...' })
   @IsString() @MinLength(1) @MaxLength(160)
   purchaseCardId!: string;

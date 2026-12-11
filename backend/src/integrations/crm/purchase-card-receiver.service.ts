@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../modules/audit/audit.service';
 import { PurchaseCardEventDto } from './dto/purchase-card.dto';
@@ -52,6 +52,11 @@ export class PurchaseCardReceiverService {
 
   private canonical(dto: PurchaseCardEventDto) {
     return {
+      contractVersion: dto.contractVersion,
+      eventId: dto.eventId.trim(),
+      correlationId: dto.correlationId.trim(),
+      sourceSystem: dto.sourceSystem,
+      occurredAt: new Date(dto.occurredAt).toISOString(),
       purchaseCardId: dto.purchaseCardId.trim(),
       masterOrderReference: dto.masterOrderReference.trim(),
       customerReference: dto.customerReference.trim(),
@@ -84,7 +89,12 @@ export class PurchaseCardReceiverService {
       if (existing.contentHash !== contentHash) {
         throw new ConflictException({ code: 'PURCHASE_CARD_CONTENT_CONFLICT', message: 'This Purchase Card ID was already received with different content.' });
       }
-      return { businessAck: 'ACCEPTED', outcome: 'REPLAY', purchaseCardId: existing.purchaseCardId, warehouseProjectionId: existing.id };
+      const arrival = await this.prisma.expectedArrival.findUnique({ where: { customerArrivalCardId: `PURCHASE_CARD:${payload.purchaseCardId}` }, select: { id: true, code: true } });
+      if (!arrival) {
+        throw new ConflictException({ code: 'PURCHASE_CARD_PROJECTION_INCOMPLETE', message: 'Purchase Card exists without its expected-arrival projection; operator recovery is required.' });
+      }
+      return { businessAck: 'ACCEPTED', outcome: 'REPLAY', purchaseCardId: existing.purchaseCardId, warehouseProjectionId: existing.id,
+        expectedArrivalId: arrival.id, expectedArrivalCode: arrival.code };
     }
 
     const warehouse = await this.prisma.warehouse.findUnique({ where: { code: payload.destinationWarehouseCode } });
@@ -97,6 +107,11 @@ export class PurchaseCardReceiverService {
         const created = await tx.inboundPurchaseCard.create({
           data: {
             purchaseCardId: payload.purchaseCardId,
+            contractVersion: payload.contractVersion,
+            eventId: payload.eventId,
+            correlationId: payload.correlationId,
+            sourceSystem: payload.sourceSystem,
+            occurredAt: new Date(payload.occurredAt),
             masterOrderReference: payload.masterOrderReference,
             customerReference: payload.customerReference,
             destinationWarehouseId: warehouse.id,
@@ -110,6 +125,73 @@ export class PurchaseCardReceiverService {
           },
           include: { lines: true },
         });
+        const expectedArrival = await tx.expectedArrival.create({
+          data: {
+            code: `WAR-${randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`,
+            customerArrivalCardId: `PURCHASE_CARD:${payload.purchaseCardId}`,
+            arrivalId: payload.purchaseCardId,
+            arrivalReference: payload.masterOrderReference,
+            // Opaque CRM-owned reference only; never copy names, contact details, or supplier into customer/store identity fields.
+            customerId: payload.customerReference,
+            customerName: 'ZAYROVI CRM',
+            status: 'EXPECTED',
+            source: 'ZAYROVI_PURCHASE_CARD',
+            productCount: payload.lines.length,
+            totalUnits: payload.lines.reduce((sum, line) => sum + line.orderedQuantity, 0),
+            apiClientId: actor.apiClientId ?? null,
+            idempotencyKey: actor.idempotencyKey || null,
+            receivedViaApi: true,
+            receivedViaApiAt: new Date(),
+            items: { create: payload.lines.map((line) => ({
+              productId: line.sku,
+              sku: line.sku,
+              reference: line.productReference || line.lineReference,
+              productName: line.productName,
+              quantity: line.orderedQuantity,
+              variant: line.variant,
+              color: line.color,
+              size: line.size,
+              originalPayload: { purchaseCardId: payload.purchaseCardId, lineReference: line.lineReference } as any,
+            })) },
+          },
+          select: { id: true, code: true },
+        });
+        for (const parcel of payload.parcels) {
+          await tx.warehouseShipment.create({
+            data: {
+              code: `WSHP-${randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`,
+              externalShipmentId: `PURCHASE_CARD:${payload.purchaseCardId}:${parcel.parcelCode}`,
+              shipmentReference: parcel.parcelCode,
+              idempotencyKey: actor.idempotencyKey ? `${actor.idempotencyKey}:${parcel.parcelCode}` : null,
+              arrivalId: expectedArrival.id,
+              externalArrivalId: payload.purchaseCardId,
+              arrivalReference: payload.masterOrderReference,
+              sourceType: 'OTHER',
+              sourceReference: payload.purchaseCardId,
+              carrierName: parcel.carrier,
+              trackingNumber: parcel.trackingNumber,
+              trackingUrl: parcel.trackingUrl,
+              trackingStatus: 'UNKNOWN',
+              suiviCode: parcel.trackingNumber,
+              originalPayload: parcel as any,
+              sourceProject: 'ZAYROVI',
+              shippedAt: parcel.shippedAt ? new Date(parcel.shippedAt) : null,
+              totalCartons: 1,
+              cartons: { create: {
+                externalCartonId: `PURCHASE_CARD:${payload.purchaseCardId}:${parcel.parcelCode}`,
+                cartonReference: parcel.parcelCode,
+                suiviCode: parcel.trackingNumber,
+                trackingCode: parcel.trackingNumber,
+                entityType: 'CARTON',
+                originalPayload: parcel as any,
+                sourceProject: 'ZAYROVI',
+                cartonNumber: 1,
+                totalCartons: 1,
+                status: 'EXPECTED',
+              } },
+            },
+          });
+        }
         await this.audit.log({
           actorUserId: null,
           action: 'PURCHASE_CARD_RECEIVED',
@@ -120,13 +202,19 @@ export class PurchaseCardReceiverService {
             destinationWarehouseCode: payload.destinationWarehouseCode, sourceLane: created.sourceLane,
             lineCount: created.lines.length, apiClientId: actor.apiClientId ?? null },
         }, tx);
-        return { businessAck: 'ACCEPTED', outcome: 'CREATED', purchaseCardId: created.purchaseCardId, warehouseProjectionId: created.id };
+        return { businessAck: 'ACCEPTED', outcome: 'CREATED', purchaseCardId: created.purchaseCardId,
+          warehouseProjectionId: created.id, expectedArrivalId: expectedArrival.id, expectedArrivalCode: expectedArrival.code };
       });
     } catch (error: any) {
       // A concurrent retry can win after the initial read; resolve it as an ACK if identical.
       if (error?.code === 'P2002') {
         const winner = await this.prisma.inboundPurchaseCard.findUnique({ where: { purchaseCardId: payload.purchaseCardId } });
-        if (winner?.contentHash === contentHash) return { businessAck: 'ACCEPTED', outcome: 'REPLAY', purchaseCardId: winner.purchaseCardId, warehouseProjectionId: winner.id };
+        if (winner?.contentHash === contentHash) {
+          const arrival = await this.prisma.expectedArrival.findUnique({ where: { customerArrivalCardId: `PURCHASE_CARD:${payload.purchaseCardId}` }, select: { id: true, code: true } });
+          if (!arrival) throw new ConflictException({ code: 'PURCHASE_CARD_PROJECTION_INCOMPLETE', message: 'Concurrent Purchase Card projection is incomplete; operator recovery is required.' });
+          return { businessAck: 'ACCEPTED', outcome: 'REPLAY', purchaseCardId: winner.purchaseCardId,
+            warehouseProjectionId: winner.id, expectedArrivalId: arrival.id, expectedArrivalCode: arrival.code };
+        }
       }
       throw error;
     }

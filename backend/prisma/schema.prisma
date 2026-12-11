@@ -137,6 +137,9 @@ enum AuditAction {
   // This is NOT physical receiving: the goods are only EXPECTED to arrive.
   CUSTOMER_ARRIVAL_CARD_RECEIVED
   PURCHASE_CARD_RECEIVED
+  INVENTORY_RESERVED
+  INVENTORY_RESERVATION_RELEASED
+  INVENTORY_RESERVATION_CONSUMED
   // Shipment Cards — physical shipping/carton data pushed by the AYROVI
   // Arrival CRM (still EXPECTED, not physically received).
   SHIPMENT_CARD_RECEIVED
@@ -660,6 +663,7 @@ model Warehouse {
   orders    WarehouseOrder[] // Phase 2: lightweight order projections (nullable warehouseId per D-50)
   inboundPurchaseCards InboundPurchaseCard[]
   stations  Station[]
+  inventoryReservations InventoryReservation[]
 
   @@index([status])
   @@map("warehouses")
@@ -969,17 +973,16 @@ model PhysicalItem {
 }
 
 // ------------------------------------------------------------------
-// Expected Arrivals — inbound projection pushed by the AYROVI Arrival CRM.
+// Expected Arrivals — inbound projection from authorized CRM handoffs.
 //
-// SCOPE: a Customer Arrival Card is RECEIVED VIA API and stored as an
-// EXPECTED arrival. This is NOT physical receiving: products are NOT on the
-// shelf and are NOT counted as inventory. The status lifecycle starts and
-// stays at EXPECTED in this phase; the future Receiving phase will move it
-// to RECEIVED. No scanner/putaway/picking logic lives here.
+// A Customer Arrival Card or ZAYROVI Purchase Card is stored as an EXPECTED
+// arrival. This is NOT physical receiving: products are NOT on the shelf and
+// are NOT counted as inventory. Receiving records physical observation later.
 // ------------------------------------------------------------------
 
 enum ExpectedArrivalSource {
-  ARRIVAL_CRM // pushed by the AYROVI Arrival CRM integration
+  ARRIVAL_CRM // legacy Arrival CRM projection
+  ZAYROVI_PURCHASE_CARD // procurement handoff from the ZAYROVI CRM
 }
 
 enum ExpectedArrivalStatus {
@@ -1084,6 +1087,11 @@ enum DiscrepancyStatus {
 model InboundPurchaseCard {
   id                     String   @id @default(uuid())
   purchaseCardId         String   @unique
+  contractVersion        String   @default("1.0")
+  eventId                String?  @unique
+  correlationId          String?
+  sourceSystem           String   @default("ZAYROVI_CRM")
+  occurredAt             DateTime?
   masterOrderReference   String
   customerReference      String
   destinationWarehouseId String
@@ -1145,8 +1153,8 @@ model ExpectedArrival {
   id                    String                @id @default(uuid())
   // Human/barcode display code `WAR-XXXXXXXX`, generated server-side, unique.
   code                  String                @unique
-  // Idempotency anchor: the Customer Arrival Card id from Arrival CRM.
-  // One card -> one Expected Arrival, even if the CRM retries the push.
+  // Idempotency anchor: the CRM Arrival Card id or namespaced Purchase Card id.
+  // One external card -> one Expected Arrival, including retries.
   customerArrivalCardId String                @unique
   arrivalId             String? // external Arrival id (e.g. ARR-JAN-2026-001)
   arrivalReference      String?
@@ -1324,6 +1332,20 @@ enum ArticleUnitStatus {
   VOIDED // admin voided the article (wrong / duplicate scan) — kept for audit
 }
 
+enum InventoryReservationStatus {
+  RESERVED
+  PARTIALLY_FULFILLED
+  FULFILLED
+  RELEASED
+  EXPIRED
+}
+
+enum InventoryReservationAllocationStatus {
+  HELD
+  CONSUMED
+  RELEASED
+}
+
 enum OutboundShipmentStatus {
   READY_TO_SHIP
   SHIPPED
@@ -1424,6 +1446,7 @@ model ArticleUnit {
 
   /// Temporary Storage placement that produced this unit (bridging row).
   temporaryStorageItem TemporaryStorageItem?
+  reservationAllocations InventoryReservationAllocation[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1436,6 +1459,58 @@ model ArticleUnit {
   @@index([receivingSessionId])
   @@index([outboundShipmentId])
   @@map("article_units")
+}
+
+/// Durable reservation of physically stored ArticleUnits. A reservation is a
+/// logistics allocation only; it does not create stock or change receiving facts.
+model InventoryReservation {
+  id                     String                     @id @default(uuid())
+  idempotencyKey         String                     @unique
+  requestHash            String
+  masterOrderReference   String
+  fulfillmentGroupRef    String
+  warehouseId            String
+  warehouse              Warehouse                  @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  status                 InventoryReservationStatus @default(RESERVED)
+  expiresAt              DateTime?
+  releasedAt             DateTime?
+  createdBy              String?
+  createdAt              DateTime                   @default(now())
+  updatedAt              DateTime                   @updatedAt
+  lines                  InventoryReservationLine[]
+
+  @@index([masterOrderReference, fulfillmentGroupRef])
+  @@index([warehouseId, status, expiresAt])
+  @@map("inventory_reservations")
+}
+
+model InventoryReservationLine {
+  id            String              @id @default(uuid())
+  reservationId String
+  reservation   InventoryReservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  sku           String
+  requested     Int
+  allocations   InventoryReservationAllocation[]
+  createdAt     DateTime            @default(now())
+
+  @@unique([reservationId, sku])
+  @@index([sku])
+  @@map("inventory_reservation_lines")
+}
+
+model InventoryReservationAllocation {
+  id               String                              @id @default(uuid())
+  lineId           String
+  line             InventoryReservationLine            @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  articleUnitId    String
+  articleUnit      ArticleUnit                         @relation(fields: [articleUnitId], references: [id], onDelete: Restrict)
+  status           InventoryReservationAllocationStatus @default(HELD)
+  releasedAt       DateTime?
+  createdAt        DateTime                            @default(now())
+
+  @@index([articleUnitId, status])
+  @@index([lineId, status])
+  @@map("inventory_reservation_allocations")
 }
 
 /// Outbound shipment created at Packing. Carrier integration is an ISOLATED

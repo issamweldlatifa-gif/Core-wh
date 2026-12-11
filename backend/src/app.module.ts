@@ -39,9 +39,10 @@ import { ApplicationGuard } from './common/guards/application.guard';
  * design ready for extracting any module into an independent service later.
  */
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { ReservationsModule } from './modules/reservations/reservations.module';
 
 @Module({
-  imports: [NotificationsModule, 
+  imports: [NotificationsModule, ReservationsModule,
     ConfigModule.forRoot({
       isGlobal: true,
       // SECURITY: never fall back to .env.example — it contains placeholder
