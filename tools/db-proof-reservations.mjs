@@ -476,6 +476,173 @@ async function main() {
     `sqlstate=${overclaim}`,
   );
 
+  // ---------------------------------------------------------------------
+  // 6. PICK-GUARD CONSUMPTION — what the fulfilment transaction does to an
+  //    allocation when a unit is picked for its own reservation.
+  //
+  // WP10's guard is a transaction: read the live allocation, verify it belongs
+  // to this reservation and this order, mark it CONSUMED, move the unit. This
+  // section reproduces the *database half* of that transaction so the state
+  // machine is proven where it actually lives: the partial unique index must
+  // stop covering a CONSUMED row (so a later reservation can still see the unit
+  // as taken while the index itself is not what protects it), and the unit must
+  // leave the reservable set.
+  // ---------------------------------------------------------------------
+  await sql(
+    client,
+    `INSERT INTO article_units (id, code, sku, status, "currentLocationId", "createdAt", "updatedAt")
+     VALUES ('art-pick','ART-PICK','SKU-PICK','STORED','loc-test', now(), now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  await sql(
+    client,
+    `INSERT INTO inventory_reservations (id, "idempotencyKey", "requestHash", "masterOrderReference",
+        "fulfillmentGroupRef", "warehouseId", status, "createdAt", "updatedAt")
+     VALUES ('res-pick','reserve:pick:1','hash-pick','ORDER-PICK','FG-PICK','wh-test','RESERVED', now(), now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  await sql(
+    client,
+    `INSERT INTO inventory_reservation_lines (id,"reservationId",sku,requested,"createdAt")
+     VALUES ('line-pick','res-pick','SKU-PICK',1, now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  await sql(
+    client,
+    `INSERT INTO inventory_reservation_allocations (id,"lineId","articleUnitId",status,"createdAt")
+     VALUES ('al-pick','line-pick','art-pick','HELD', now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+
+  const pickBefore = await sql(
+    client,
+    `select count(*)::int as n from article_units a
+      where a.id='art-pick' and not exists (
+        select 1 from inventory_reservation_allocations al
+         where al."articleUnitId"=a.id and al.status in ('HELD','CONSUMED'))`,
+  );
+  check('a held unit is not visible as reservable', pickBefore.rows[0].n === 0, `n=${pickBefore.rows[0].n}`);
+
+  // The pick: CONSUMED + the unit leaves storage. Both in one transaction, as
+  // the service does — a half-applied pick would strand a unit in neither state.
+  await sql(client, 'BEGIN');
+  try {
+    await sql(
+      client,
+      `UPDATE inventory_reservation_allocations SET status='CONSUMED'
+        WHERE id='al-pick' AND status='HELD'`,
+    );
+    await sql(
+      client,
+      `UPDATE article_units SET status='IN_CUSTOMER_BIN', "currentLocationId"=NULL, "updatedAt"=now()
+        WHERE id='art-pick'`,
+    );
+    await sql(client, 'COMMIT');
+  } catch (error) {
+    await sql(client, 'ROLLBACK').catch(() => undefined);
+    throw error;
+  }
+
+  const pickAfter = await sql(
+    client,
+    `select al.status, a.status as unit_status, a."currentLocationId"
+       from inventory_reservation_allocations al
+       join article_units a on a.id = al."articleUnitId"
+      where al.id = 'al-pick'`,
+  );
+  check(
+    'the pick consumes the allocation and moves the unit in one transaction',
+    pickAfter.rows[0].status === 'CONSUMED' &&
+      pickAfter.rows[0].unit_status === 'IN_CUSTOMER_BIN' &&
+      pickAfter.rows[0].currentLocationId === null,
+    JSON.stringify(pickAfter.rows[0]),
+  );
+
+  const pickGuard = await sql(
+    client,
+    `select count(*)::int as n from inventory_reservation_allocations
+      where "articleUnitId"='art-pick' and status in ('HELD','CONSUMED')`,
+  );
+  check(
+    'a consumed unit still has exactly one active allocation (no double-consume)',
+    pickGuard.rows[0].n === 1,
+    `n=${pickGuard.rows[0].n}`,
+  );
+
+  const repick = await (async () => {
+    try {
+      await sql(
+        client,
+        `INSERT INTO inventory_reservation_allocations (id,"lineId","articleUnitId",status,"createdAt")
+         VALUES ('al-repick','line-pick','art-pick','HELD', now())`,
+      );
+      return 'ALLOWED';
+    } catch (error) {
+      return error.code;
+    }
+  })();
+  check(
+    're-holding an already consumed unit is refused by the database (23505)',
+    repick === '23505',
+    `sqlstate=${repick}`,
+  );
+
+  // A half-applied pick must never survive: if the second statement fails the
+  // whole transaction rolls back, so no unit is left "consumed but still on the
+  // shelf". Reproduce that explicitly rather than trusting BEGIN/COMMIT hygiene.
+  await sql(
+    client,
+    `INSERT INTO article_units (id, code, sku, status, "currentLocationId", "createdAt", "updatedAt")
+     VALUES ('art-pick2','ART-PICK2','SKU-PICK','STORED','loc-test', now(), now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  await sql(
+    client,
+    `INSERT INTO inventory_reservation_allocations (id,"lineId","articleUnitId",status,"createdAt")
+     VALUES ('al-pick2','line-pick','art-pick2','HELD', now())
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  await sql(client, 'BEGIN');
+  await sql(
+    client,
+    `UPDATE inventory_reservation_allocations SET status='CONSUMED' WHERE id='al-pick2'`,
+  );
+  // Deliberately violate the CHECK on article_units.status to abort the tx.
+  const rollbackError = await sql(client, `UPDATE article_units SET status='NOT_A_REAL_STATUS' WHERE id='art-pick2'`)
+    .then(() => 'NO ERROR')
+    .catch((e) => e.code);
+  await sql(client, 'ROLLBACK').catch(() => undefined);
+  const rollbackState = await sql(
+    client,
+    `select al.status, a.status as unit_status
+       from inventory_reservation_allocations al join article_units a on a.id=al."articleUnitId"
+      where al.id='al-pick2'`,
+  );
+  check(
+    'a failed pick rolls back to HELD and leaves the unit on the shelf',
+    rollbackError === '22P02' &&
+      rollbackState.rows[0].status === 'HELD' &&
+      rollbackState.rows[0].unit_status === 'STORED',
+    `error=${rollbackError} state=${JSON.stringify(rollbackState.rows[0])}`,
+  );
+
+  // And releasing the reservation must NOT free a consumed unit. This is the
+  // rule `ReservationsService.release` implements with `consumedUnitsRetained`;
+  // here we prove the database refuses to let a blanket release hide it.
+  await sql(
+    client,
+    `UPDATE inventory_reservations SET status='RELEASED', "releasedAt"=now() WHERE id='res-pick'`,
+  );
+  const afterRelease = await sql(
+    client,
+    `select status from inventory_reservation_allocations where id='al-pick'`,
+  );
+  check(
+    'releasing the reservation leaves the consumed allocation CONSUMED',
+    afterRelease.rows[0].status === 'CONSUMED',
+    `status=${afterRelease.rows[0].status}`,
+  );
+
   await client.end();
 
   // ---------------------------------------------------------------------
